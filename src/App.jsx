@@ -14,6 +14,19 @@ import {
   saveActiveProfileId,
   resetAllDemoData,
 } from './utils/storage';
+import {
+  seedFirestoreIfEmpty,
+  subscribeToCollections,
+  createBookingInFirestore,
+  updateBookingStatusInFirestore,
+  saveFacilityInFirestore,
+  deleteFacilityInFirestore,
+  savePromotionInFirestore,
+  deletePromotionInFirestore,
+  addNotificationInFirestore,
+  markAllNotificationsReadInFirestore,
+  resetFirestoreDemoData,
+} from './services/firestoreService';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import HomePage from './pages/HomePage';
@@ -30,6 +43,7 @@ export default function App() {
   const [promotions, setPromotions] = useState(() => loadPromotions());
   const [notifications, setNotifications] = useState(() => loadNotifications());
   const [activeProfileId, setActiveProfileId] = useState(() => loadActiveProfileId());
+  const [dbMode, setDbMode] = useState('connecting'); // 'cloud' | 'local' | 'connecting'
 
   // Navigation & View State (hash-synced so refresh & Back/Forward preserve page)
   const validPages = new Set([
@@ -79,7 +93,56 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Persist changes to localStorage
+  // Real-time Cloud Firestore synchronization (with automatic seed & localStorage cache fallback)
+  useEffect(() => {
+    let unsubscribe = () => {};
+    let active = true;
+
+    async function initFirestore() {
+      try {
+        await seedFirestoreIfEmpty();
+        if (!active) return;
+
+        unsubscribe = subscribeToCollections({
+          onFacilities: (items) => {
+            if (!active) return;
+            if (items.length > 0) setFacilities(items);
+            setDbMode('cloud');
+          },
+          onBookings: (items) => {
+            if (!active) return;
+            setBookings(items);
+            setDbMode('cloud');
+          },
+          onPromotions: (items) => {
+            if (!active) return;
+            setPromotions(items);
+            setDbMode('cloud');
+          },
+          onNotifications: (items) => {
+            if (!active) return;
+            setNotifications(items);
+            setDbMode('cloud');
+          },
+          onError: (err) => {
+            console.warn('Firestore listener error, using local cache:', err);
+            if (active) setDbMode('local');
+          },
+        });
+      } catch (err) {
+        console.warn('Firestore initialization fallback to localStorage:', err);
+        if (active) setDbMode('local');
+      }
+    }
+
+    initFirestore();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Mirror state to localStorage cache
   useEffect(() => {
     saveFacilities(facilities);
   }, [facilities]);
@@ -120,6 +183,9 @@ export default function App() {
       type,
     };
     setNotifications((prev) => [entry, ...prev]);
+    addNotificationInFirestore(entry).catch((err) =>
+      console.warn('Failed to write notification to Firestore:', err)
+    );
   };
 
   useEffect(() => {
@@ -182,6 +248,9 @@ export default function App() {
   // Booking Actions
   const handleCreateBooking = (newBooking) => {
     setBookings((prev) => [newBooking, ...prev]);
+    createBookingInFirestore(newBooking).catch((err) =>
+      console.warn('Failed to write booking to Firestore:', err)
+    );
     pushNotification(
       'Booking Submitted',
       `${newBooking.id} for ${newBooking.facilityName} (${newBooking.date}) is Pending Approval.`,
@@ -192,17 +261,21 @@ export default function App() {
 
   const handleCancelBooking = (bookingId) => {
     const target = bookings.find((b) => b.id === bookingId);
+    const note = target?.adminNote || 'Cancelled by applicant.';
     setBookings((prev) =>
       prev.map((b) =>
         b.id === bookingId
           ? {
               ...b,
               status: 'Cancelled',
-              adminNote: b.adminNote || 'Cancelled by applicant.',
+              adminNote: note,
               updatedAt: new Date().toISOString(),
             }
           : b
       )
+    );
+    updateBookingStatusInFirestore(bookingId, 'Cancelled', note).catch((err) =>
+      console.warn('Failed to cancel booking in Firestore:', err)
     );
     if (target) {
       pushNotification(
@@ -228,6 +301,9 @@ export default function App() {
           : b
       )
     );
+    updateBookingStatusInFirestore(bookingId, status, adminNote).catch((err) =>
+      console.warn('Failed to update booking status in Firestore:', err)
+    );
     if (target) {
       pushNotification(
         `Booking ${status}`,
@@ -241,6 +317,9 @@ export default function App() {
   // Facility CRUD
   const handleAddFacility = (newFacility) => {
     setFacilities((prev) => [newFacility, ...prev]);
+    saveFacilityInFirestore(newFacility).catch((err) =>
+      console.warn('Failed to save facility to Firestore:', err)
+    );
     showToast(`Added facility "${newFacility.name}".`);
   };
 
@@ -248,12 +327,18 @@ export default function App() {
     setFacilities((prev) =>
       prev.map((f) => (f.id === updatedFacility.id ? updatedFacility : f))
     );
+    saveFacilityInFirestore(updatedFacility).catch((err) =>
+      console.warn('Failed to update facility in Firestore:', err)
+    );
     showToast(`Updated "${updatedFacility.name}".`);
   };
 
   const handleDeleteFacility = (facilityId) => {
     const target = facilities.find((f) => f.id === facilityId);
     setFacilities((prev) => prev.filter((f) => f.id !== facilityId));
+    deleteFacilityInFirestore(facilityId).catch((err) =>
+      console.warn('Failed to delete facility in Firestore:', err)
+    );
     if (selectedFacilityId === facilityId) {
       setSelectedFacilityId(null);
     }
@@ -263,6 +348,9 @@ export default function App() {
   // Promotion CRUD
   const handleAddPromotion = (newPromo) => {
     setPromotions((prev) => [newPromo, ...prev]);
+    savePromotionInFirestore(newPromo).catch((err) =>
+      console.warn('Failed to save promotion to Firestore:', err)
+    );
     showToast(`Created promotion "${newPromo.title}".`);
   };
 
@@ -270,21 +358,33 @@ export default function App() {
     setPromotions((prev) =>
       prev.map((p) => (p.id === updatedPromo.id ? updatedPromo : p))
     );
+    savePromotionInFirestore(updatedPromo).catch((err) =>
+      console.warn('Failed to update promotion in Firestore:', err)
+    );
     showToast(`Updated promotion "${updatedPromo.title}".`);
   };
 
   const handleDeletePromotion = (promoId) => {
     setPromotions((prev) => prev.filter((p) => p.id !== promoId));
+    deletePromotionInFirestore(promoId).catch((err) =>
+      console.warn('Failed to delete promotion in Firestore:', err)
+    );
     showToast('Promotion removed.');
   };
 
   // Notifications & Demo Reset
   const handleMarkAllRead = () => {
+    markAllNotificationsReadInFirestore(notifications).catch((err) =>
+      console.warn('Failed to mark notifications read in Firestore:', err)
+    );
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   };
 
   const handleResetDemo = () => {
     resetAllDemoData();
+    resetFirestoreDemoData().catch((err) =>
+      console.warn('Failed to reset Firestore demo data:', err)
+    );
     setFacilities(loadFacilities());
     setBookings(loadBookings());
     setPromotions(loadPromotions());
@@ -426,7 +526,7 @@ export default function App() {
         )}
       </main>
 
-      <Footer onNavigate={navigateTo} />
+      <Footer onNavigate={navigateTo} dbMode={dbMode} />
     </div>
   );
 }

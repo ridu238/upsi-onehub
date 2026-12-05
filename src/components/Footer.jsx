@@ -1,7 +1,7 @@
 import React from 'react';
 import { Building2, Mail, Phone, MapPin, ExternalLink } from 'lucide-react';
 
-export default function Footer({ onNavigate }) {
+export default function Footer({ onNavigate, dbMode = 'local' }) {
   return (
     <footer className="mt-16 border-t border-slate-200 bg-[#0B1B3A] text-slate-300">
       <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
@@ -81,7 +81,24 @@ export default function Footer({ onNavigate }) {
 
         <div className="mt-10 flex flex-col items-center justify-between gap-3 border-t border-white/10 pt-6 text-xs text-slate-400 sm:flex-row">
           <p>© {new Date().getFullYear()} UPSI OneHub Prototype. All rights reserved.</p>
-          <p>Simulated university booking engine • LocalStorage persistence enabled</p>
+          <p className="inline-flex items-center gap-2">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                dbMode === 'cloud'
+                  ? 'bg-emerald-400'
+                  : dbMode === 'connecting'
+                  ? 'bg-amber-400'
+                  : 'bg-slate-400'
+              }`}
+            />
+            <span>
+              {dbMode === 'cloud'
+                ? 'Cloud Firestore Connected (Live Real-Time Sync)'
+                : dbMode === 'connecting'
+                ? 'Connecting to Cloud Firestore...'
+                : 'Local Cache Active (Offline Fallback)'}
+            </span>
+          </p>
         </div>
       </div>
     </footer>

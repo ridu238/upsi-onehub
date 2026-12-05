@@ -1,0 +1,386 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — UPSI OneHub Facility Management & Booking
+// ===============================================================
+//
+// NOTE: This prototype uses a client-side demo persona switcher
+// (Student, Staff, External Org, Facility Admin) without Firebase
+// Auth sign-in yet. Strict schema, type, size, range, and enum
+// validation are enforced on all writes, and all other paths are
+// denied by default. See inline "PRODUCTION HARDENING" comments
+// on each collection for adding Firebase Auth + RBAC before
+// deploying to a broad production audience.
+//
+// Collection: facilities/{facilityId}
+// Document ID: facilityId (matches data.id, immutable)
+// Fields:
+//   - id: string (required, 1..100, immutable, == facilityId)
+//   - name: string (required, 1..150)
+//   - category: string (required, 1..80)
+//   - capacity: number (required, 1..100000)
+//   - pricePerHour: number (required, 0..100000)
+//   - location: string (required, 1..250)
+//   - mapUrl: string (optional, 0..1000)
+//   - operatingHours: string (required, 1..100)
+//   - description: string (required, 0..2000)
+//   - equipment: list (required, 0..50 items)
+//   - image: string (required, 1..500, http(s):// or / relative path)
+//   - gallery: list (optional, 0..20 items)
+//   - featured: bool (optional)
+//
+// Collection: bookings/{bookingId}
+// Document ID: bookingId (matches data.id, immutable)
+// Fields:
+//   - id: string (required, 1..60, immutable, == bookingId)
+//   - facilityId: string (required, 1..100)
+//   - facilityName: string (required, 1..150)
+//   - facilityCategory: string (required, 1..80)
+//   - facilityLocation: string (optional, 0..250)
+//   - facilityMapUrl: string (optional, 0..1000)
+//   - date: string (required, YYYY-MM-DD, size == 10)
+//   - timeSlots: list (required, 1..8 items)
+//   - timeSlotLabels: list (required, 1..8 items)
+//   - durationHours: number (required, 1..24)
+//   - hourlyRate: number (required, 0..100000)
+//   - subtotal: number (optional, 0..1000000)
+//   - discountAmount: number (optional, 0..1000000)
+//   - promoCode: string | null (optional, 0..50)
+//   - totalPrice: number (required, 0..1000000)
+//   - applicantName: string (required, 1..150)
+//   - applicantIdOrOrg: string (required, 1..150)
+//   - email: string (required, 3..200, valid email format) [PII]
+//   - phone: string (required, 5..40) [PII]
+//   - purpose: string (required, 1..1000)
+//   - participants: number (required, 1..100000)
+//   - status: string (required, enum: Pending | Approved | Rejected | Cancelled)
+//   - adminNote: string (optional, 0..1000)
+//   - createdAt: string (required, 1..64)
+//   - updatedAt: string (required, 1..64)
+//
+// Collection: promotions/{promoId}
+// Document ID: promoId (matches data.id, immutable)
+// Fields:
+//   - id: string (required, 1..100, immutable, == promoId)
+//   - title: string (required, 1..200)
+//   - category: string (required, 1..100)
+//   - badge: string (required, 0..80)
+//   - promoCode: string (required, 1..50)
+//   - discountPercent: number (required, 0..100)
+//   - validUntil: string (required, 1..40)
+//   - facilityId: string (optional, 0..100)
+//   - facilityName: string (optional, 0..150)
+//   - image: string (required, 1..500, http(s):// or / relative path)
+//   - description: string (required, 0..2000)
+//   - ctaText: string (optional, 0..80)
+//
+// Collection: notifications/{notifId}
+// Document ID: notifId (matches data.id, immutable)
+// Fields:
+//   - id: string (required, 1..100, immutable, == notifId)
+//   - title: string (required, 1..150)
+//   - message: string (required, 1..1000)
+//   - timestamp: string (required, 1..64)
+//   - read: bool (required)
+//   - type: string (required, 1..40)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Auth & RBAC helpers (ready to enforce in production hardening)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        (isAuthenticated() && request.resource.data.uid == request.auth.uid);
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Schema & immutability helpers
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Field type & range validators
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is string &&
+          request.resource.data[field].size() >= minLen &&
+          request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidNullableOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        (request.resource.data[field] is string &&
+          request.resource.data[field].size() >= minLen &&
+          request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidNumberRange(field, minVal, maxVal) {
+      return request.resource.data[field] is number &&
+        request.resource.data[field] >= minVal &&
+        request.resource.data[field] <= maxVal;
+    }
+
+    function isValidOptionalNumberRange(field, minVal, maxVal) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is number &&
+          request.resource.data[field] >= minVal &&
+          request.resource.data[field] <= maxVal);
+    }
+
+    function isValidList(listVal, minSize, maxSize) {
+      return listVal is list &&
+        listVal.size() >= minSize &&
+        listVal.size() <= maxSize;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateYMD(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    function isValidImagePathOrUrl(val) {
+      return val is string &&
+        val.size() >= 1 &&
+        val.size() <= 500 &&
+        (val.matches("^https://.*") || val.matches("^http://.*") || val.matches("^/.*"));
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidFacility(data, facilityId) {
+      return hasOnlyAllowedFields([
+          'id', 'name', 'category', 'capacity', 'pricePerHour',
+          'location', 'mapUrl', 'operatingHours', 'description',
+          'equipment', 'image', 'gallery', 'featured'
+        ]) &&
+        hasRequiredFields([
+          'id', 'name', 'category', 'capacity', 'pricePerHour',
+          'location', 'operatingHours', 'description', 'equipment', 'image'
+        ]) &&
+        validStringLength('id', 1, 100) &&
+        data.id == facilityId &&
+        validStringLength('name', 1, 150) &&
+        validStringLength('category', 1, 80) &&
+        isValidNumberRange('capacity', 1, 100000) &&
+        isValidNumberRange('pricePerHour', 0, 100000) &&
+        validStringLength('location', 1, 250) &&
+        isValidOptionalString('mapUrl', 0, 1000) &&
+        validStringLength('operatingHours', 1, 100) &&
+        validStringLength('description', 0, 2000) &&
+        isValidList(data.equipment, 0, 50) &&
+        isValidImagePathOrUrl(data.image) &&
+        (!('gallery' in data) || isValidList(data.gallery, 0, 20)) &&
+        (!('featured' in data) || data.featured is bool);
+    }
+
+    function isValidBooking(data, bookingId) {
+      return hasOnlyAllowedFields([
+          'id', 'facilityId', 'facilityName', 'facilityCategory',
+          'facilityLocation', 'facilityMapUrl', 'date', 'timeSlots',
+          'timeSlotLabels', 'durationHours', 'hourlyRate', 'subtotal',
+          'discountAmount', 'promoCode', 'totalPrice', 'applicantName',
+          'applicantIdOrOrg', 'email', 'phone', 'purpose', 'participants',
+          'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'id', 'facilityId', 'facilityName', 'facilityCategory',
+          'date', 'timeSlots', 'timeSlotLabels', 'durationHours',
+          'hourlyRate', 'totalPrice', 'applicantName', 'applicantIdOrOrg',
+          'email', 'phone', 'purpose', 'participants', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        validStringLength('id', 1, 60) &&
+        data.id == bookingId &&
+        validStringLength('facilityId', 1, 100) &&
+        validStringLength('facilityName', 1, 150) &&
+        validStringLength('facilityCategory', 1, 80) &&
+        isValidOptionalString('facilityLocation', 0, 250) &&
+        isValidOptionalString('facilityMapUrl', 0, 1000) &&
+        isValidDateYMD(data.date) &&
+        isValidList(data.timeSlots, 1, 8) &&
+        isValidList(data.timeSlotLabels, 1, 8) &&
+        isValidNumberRange('durationHours', 1, 24) &&
+        isValidNumberRange('hourlyRate', 0, 100000) &&
+        isValidOptionalNumberRange('subtotal', 0, 1000000) &&
+        isValidOptionalNumberRange('discountAmount', 0, 1000000) &&
+        isValidNullableOptionalString('promoCode', 0, 50) &&
+        isValidNumberRange('totalPrice', 0, 1000000) &&
+        validStringLength('applicantName', 1, 150) &&
+        validStringLength('applicantIdOrOrg', 1, 150) &&
+        validStringLength('email', 3, 200) &&
+        isValidEmail(data.email) &&
+        validStringLength('phone', 5, 40) &&
+        validStringLength('purpose', 1, 1000) &&
+        isValidNumberRange('participants', 1, 100000) &&
+        data.status in ['Pending', 'Approved', 'Rejected', 'Cancelled'] &&
+        isValidOptionalString('adminNote', 0, 1000) &&
+        validStringLength('createdAt', 1, 64) &&
+        validStringLength('updatedAt', 1, 64);
+    }
+
+    function isValidPromotion(data, promoId) {
+      return hasOnlyAllowedFields([
+          'id', 'title', 'category', 'badge', 'promoCode',
+          'discountPercent', 'validUntil', 'facilityId', 'facilityName',
+          'image', 'description', 'ctaText'
+        ]) &&
+        hasRequiredFields([
+          'id', 'title', 'category', 'badge', 'promoCode',
+          'discountPercent', 'validUntil', 'image', 'description'
+        ]) &&
+        validStringLength('id', 1, 100) &&
+        data.id == promoId &&
+        validStringLength('title', 1, 200) &&
+        validStringLength('category', 1, 100) &&
+        validStringLength('badge', 0, 80) &&
+        validStringLength('promoCode', 1, 50) &&
+        isValidNumberRange('discountPercent', 0, 100) &&
+        validStringLength('validUntil', 1, 40) &&
+        isValidOptionalString('facilityId', 0, 100) &&
+        isValidOptionalString('facilityName', 0, 150) &&
+        isValidImagePathOrUrl(data.image) &&
+        validStringLength('description', 0, 2000) &&
+        isValidOptionalString('ctaText', 0, 80);
+    }
+
+    function isValidNotification(data, notifId) {
+      return hasOnlyAllowedFields([
+          'id', 'title', 'message', 'timestamp', 'read', 'type'
+        ]) &&
+        hasRequiredFields([
+          'id', 'title', 'message', 'timestamp', 'read', 'type'
+        ]) &&
+        validStringLength('id', 1, 100) &&
+        data.id == notifId &&
+        validStringLength('title', 1, 150) &&
+        validStringLength('message', 1, 1000) &&
+        validStringLength('timestamp', 1, 64) &&
+        data.read is bool &&
+        validStringLength('type', 1, 40);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Facilities Catalog
+    match /facilities/{facilityId} {
+      // Demo prototype: public catalog read.
+      // PRODUCTION HARDENING: keep read public or require `isAuthenticated()`.
+      allow read: if true;
+
+      // Demo prototype: allows admin persona CRUD with strict schema validation.
+      // PRODUCTION HARDENING: prefix create/update/delete with `isAdmin() &&`
+      //   (i.e. `request.auth != null && request.auth.token.admin == true`).
+      allow create: if isValidFacility(request.resource.data, facilityId);
+      allow update: if isValidFacility(request.resource.data, facilityId) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if true;
+    }
+
+    // 2. Facility Bookings (contains applicant PII: email, phone)
+    match /bookings/{bookingId} {
+      // Demo prototype: client-side persona switcher reads bookings without Firebase Auth.
+      // PRODUCTION HARDENING (PII Protection):
+      //   - Store `ownerUid: request.auth.uid` on every booking.
+      //   - Restrict read to: `isAuthenticated() && (isOwner(resource.data.ownerUid) || isAdmin())`
+      //   - Expose slot availability via a separate PII-free `facilitySlots` collection.
+      allow read: if true;
+
+      // PRODUCTION HARDENING:
+      //   - Require `isAuthenticated() && uidUnchanged() && request.resource.data.status == 'Pending'`
+      allow create: if isValidBooking(request.resource.data, bookingId);
+
+      // PRODUCTION HARDENING:
+      //   - Restrict updates so applicants can only cancel their own Pending booking
+      //     (`isOwner(resource.data.ownerUid) && resource.data.status == 'Pending' && request.resource.data.status == 'Cancelled'`)
+      //     while only `isAdmin()` can set `Approved`/`Rejected` and `adminNote`.
+      //   - Also freeze `createdAt` and `ownerUid` via `areImmutableFieldsUnchanged(['id', 'createdAt', 'ownerUid'])`.
+      allow update: if isValidBooking(request.resource.data, bookingId) &&
+        areImmutableFieldsUnchanged(['id']);
+
+      // PRODUCTION HARDENING: restrict delete to `isAdmin()`.
+      allow delete: if true;
+    }
+
+    // 3. Promotions & Packages
+    match /promotions/{promoId} {
+      // Demo prototype: public promotions catalog read.
+      // PRODUCTION HARDENING: keep read public or require `isAuthenticated()`.
+      allow read: if true;
+
+      // Demo prototype: allows admin persona CRUD with strict schema validation.
+      // PRODUCTION HARDENING: prefix create/update/delete with `isAdmin() &&`
+      //   (i.e. `request.auth != null && request.auth.token.admin == true`).
+      allow create: if isValidPromotion(request.resource.data, promoId);
+      allow update: if isValidPromotion(request.resource.data, promoId) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if true;
+    }
+
+    // 4. Notifications
+    match /notifications/{notifId} {
+      // Demo prototype: shared demo notification feed.
+      // PRODUCTION HARDENING: scope to `users/{userId}/notifications/{notifId}`
+      //   and require `isOwner(userId)` for read/update (mark as read), and
+      //   `isAdmin()` or Cloud Functions for create/delete.
+      allow read: if true;
+      allow create: if isValidNotification(request.resource.data, notifId);
+      allow update: if isValidNotification(request.resource.data, notifId) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if true;
+    }
+
+    // ===============================================================
+    // Default Deny — Block all other collections & subcollections
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
